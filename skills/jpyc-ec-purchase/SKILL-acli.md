@@ -444,8 +444,10 @@ curl -sS -X POST "https://ec.jpyc-service.com/api/auth/siwe/nonce" \
   -d '{"address":"0x<購入ウォレット>"}' | jq -r .nonce
 
 # 2. SIWE メッセージ (EIP-4361, domain=ec.jpyc-service.com,
-#    uri=https://ec.jpyc-service.com, nonce=上記, chainId=購入時のチェーン) を
-#    組み立てて personal_sign で署名 (送金なし)
+#    uri=https://ec.jpyc-service.com, nonce=上記, chainId=購入時のチェーン,
+#    statement="Sign to download your purchased file. No token transfer will occur.",
+#    resources なし) を組み立てて personal_sign で署名 (送金なし)。
+#    statement が違う署名 (購入履歴用など) は 401 になる
 
 # 3. ダウンロード URL 発行
 curl -sS -X POST "https://ec.jpyc-service.com/api/v1/orders/{ORDER_NUMBER}/download" \

@@ -651,6 +651,8 @@ issuedAt:  <現在時刻 ISO8601>
 
 (siwe ライブラリなら `new SiweMessage({...}).prepareMessage()` の出力を署名)
 
+`statement` は上の文言と完全一致させ、`resources` は付けないこと。購入履歴用など別の用途の署名は 401 になる。
+
 3. ダウンロード URL を発行:
 
 ```http
