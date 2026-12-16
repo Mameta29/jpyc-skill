@@ -136,6 +136,7 @@ GET https://ec.jpyc-service.com/api/v1/products/{productId}
       "description": "...",
       "price_jpyc": "1500.000000000000000000",
       "stock": 42,
+      "stock_tracked": true,
       "image_urls": ["https://..."],
       "category": "飲料",
       "subcategory": "お茶",
@@ -871,6 +872,7 @@ async function purchaseCart(shopId: string, productId: string, quantity = 1) {
 以下は本番とステージングの共通仕様です。ユーザーが選んだ環境の商品レスポンスとOpenAPIを確認し、その環境のAPI・対応チェーンを使ってください。
 
 - 同一商品の複数バリエーションはそれぞれ `items[]` の別行に指定できます。在庫と購入上限は商品単位の数量合計で判定されます。商品の `max_quantity_per_order` がある場合、同一商品のバリエーション違いを含む数量合計を上限以下にしてください。`null` は購入上限なしです。
+- 在庫を管理しない商品（デジタル商品・無料配布など）は `stock_tracked: false` / `stock: null` で返ります。在庫切れにならず、在庫による数量上限もありません（`max_quantity_per_order` だけが上限です）。`stock` が `null` でも購入できます。在庫の有無は `online_purchase_available` で判定してください。
 - `online_sale_status` (`coming_soon` / `on_sale` / `ended`)、`online_purchase_available`、販売開始・終了日時を確認してください。公開中でも販売期間外には購入できません。予約時にはサーバーが再検証し、409 `sale_not_started` / `sale_ended` / `quantity_limit_exceeded` を返す場合があります。
 - 販売期間の対面レジ例外は、ショップがPOS販売を許可した配送不要・バリエーションなしの商品だけに適用されます。外部購入クライアントは `X-JPYC-CLIENT: pos` や `pos_session_id` を送らず、販売開始を待ってください。
 - クーポンを利用するときは、初回checkoutに `coupon_code`、署名するウォレットの `payer_address`、16〜64文字の `idempotency_key` (UUID推奨) を送ります。通信断後は同じ購入内容・同じキーで再送し、返された予約と金額を使ってください。別の購入にキーを流用しません。
