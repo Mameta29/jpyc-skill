@@ -518,26 +518,38 @@ Content-Type: application/json
 | 400 | `invalid_payment_payload` | base64 や JSON が壊れている | 再構築 |
 | 400 | `payload_mismatch` | 署名内容が reservation と不一致 | step 2 からやり直し |
 | 400 | `payer_mismatch` | 1 回目の `payer_address` と署名の `from` が不一致 (2026-07 追加) | 同じ reservation のまま正しいウォレットで再署名して再送 |
-| 402 | `invalid_exact_evm_payload_signature` | 署名が不正 / 期限切れ | 再署名 |
-| 402 | `invalid_exact_evm_payload_authorization_valid_before` | 90s 超過 | step 2 からやり直し (新しい reservation を取得) |
-| 402 | `insufficient_funds` | JPYC 残高不足 | ユーザーに「残高不足です」と通知 |
+| 402 | `invalid_exact_evm_payload_signature` | 署名が不正 (署名と `authorization` の内容が一致しない) | 再署名 |
 | 404 | `reservation_not_found` | reservation 5 分超過 (※決済済み reservation への再送では返らない — 下記「冪等リプレイ」参照) | step 2 からやり直し |
 | 404 | `product_disappeared` | 商品が削除された | 別の商品提案 |
 | 409 | `insufficient_stock` | 在庫切れ | 別の商品提案 |
 | 409 | `shop_wallet_changed` | ショップがウォレット変更 | step 2 からやり直し |
+| 409 | `prior_payment_unresolved` | 同じウォレットから同じショップへの直前の支払いが結果不明のまま (2026-12 追加)。今回の署名は送信されておらず、資金は動いていない | 支払いを重ねない。直前の支払いの確定を待ち (下記「結果不明の支払いの確定」)、確定後に新しい署名で再送する。予約 (5 分) が切れていたら step 2 から |
+| 409 | `prior_payment_completed` | 直前の結果不明だった支払いが成立していたことをこの要求で確認し、その注文を復旧した (2026-12 追加)。今回の署名は送信されていない | `GET /orders?customer_address=...` で復旧した注文を確認してユーザーに伝える。追加で購入する場合だけ再送する |
+| 409 | `payment_not_charged` | 結果不明だった支払いを再送した結果、署名が未使用のまま失効したことをオンチェーンで確認した (2026-12 追加)。資金は動いていない | step 2 からやり直し (新しい reservation を取得) |
 | 429 | `rate_limited` | 決済・確認は900 req/60s/IP、かつ40 req/60s/予約ID (予約作成の30 req/60s/IPとは別枠) | 15秒以上待ち、同じ予約・支払い情報でリトライ |
+| 502 | `insufficient_funds` | JPYC 残高不足 (送金は実行されていない) | ユーザーに「残高不足です」と通知。残高を補充すれば、同じ予約 (5 分以内) に新しい署名で再送できる |
 | 502 | `facilitator_insufficient_native_balance` | facilitator (relayer) の gas 切れ | リトライ (運営に自動通知される。復旧まで数分かかることがある) |
 | 502 | `settlement_failed` | facilitator が settle 失敗 (上記以外) | リトライ。繰り返すなら運営に問い合わせ |
 | 502 | `unexpected_settle_error` | facilitator が分類不能な例外を捕捉 | リトライ。繰り返すなら運営に問い合わせ |
 | 502 | `facilitator_unreachable` | 決済サービスに接続不可 (資金は動いていない) | リトライ |
 | 502 | `settle_precondition_failed` | settle 前の記録に失敗 (資金は動いていない) | リトライ |
 | 502 | `authorization_already_used` | **この nonce は既にオンチェーンで消費済み = 支払いは成立している** | `settlement_state_unknown` と同じ扱い: 再署名せず `GET /orders` で注文を確認 (自動復旧される) |
-| 409 / 502 | `settlement_state_unknown` | **決済結果が不明 (資金が動いている可能性あり)** | **再署名・再送金・再購入しない**。2〜3 分待って `GET /orders?customer_address=...` を確認。注文があれば決済成功 (自動復旧)。無い場合も支払い未成立とは断定せず、同じ予約の状態照会または運営確認を続ける |
+| 409 / 502 | `settlement_state_unknown` | **決済結果が不明 (資金が動いている可能性あり)** | **再署名・再送金・再購入しない**。同じ `reservation_id` と同じ `PAYMENT-SIGNATURE` のまま 10〜20 秒間隔で再送し、200 (注文成立) か 409 `payment_not_charged` (未払い確定) を受け取る (下記「結果不明の支払いの確定」)。5 分以上 502 が続く場合は `GET /orders?customer_address=...` を確認し、支払い未成立とは断定せず運営確認を続ける |
 
 > **冪等リプレイ (2026-07 追加)**: 同じ `reservation_id` + `PAYMENT-SIGNATURE` で
 > settle を再送した場合、既に決済済みなら同じ注文情報が 200 で返る。
 > トランスポートエラー (接続断・タイムアウト) 後のリトライは安全。
 > `settlement_state_unknown` を受けた場合のみ、上記の手順で状態確認を挟むこと。
+
+> **結果不明の支払いの確定 (2026-12 追加)**: `settlement_state_unknown` の最終結果は、署名の
+> `validBefore` の約 2 分後 (通常は最初の応答から 3〜4 分以内) にサーバー側で確定する。
+> **同じ `reservation_id` と同じ `PAYMENT-SIGNATURE` のまま、10〜20 秒間隔で settle を再送する**と
+> 結果を受け取れる (再送で送金は発生しない)。確定前は同じ 502 が返り (応答まで数秒かかる)、
+> 確定後は 200 (注文成立) または 409 `payment_not_charged` (資金は動いていない → step 2 から
+> 新しい予約でやり直す) が返る。確定するまでの間、同じウォレットから同じショップへの新しい支払いは
+> 409 `prior_payment_unresolved` で止まる (その署名は送信されず、資金は動かない)。
+> `validBefore` を過ぎた署名を送った場合も最初は `settlement_state_unknown` になり、同じ要求の再送で
+> `payment_not_charged` が返る。
 
 > **送金確認の間隔 (2026-09)**: `erc20-transfer` の `transfer_not_found` (402) は同じ予約・支払い情報のまま、前の応答を待ち、確認開始を通常2秒以上空けて再試行する。長時間未確定・接続エラーは5秒以上、429は15秒以上待つ。Polygonは`finalized`、Kaia mainnetはBFTの即時確定を使い、どちらも送金ログ・receipt・正規ブロックを照合してから確定する。RPCの不整合は502 `transfer_verification_failed` として再確認する。送金をやり直さず復旧情報を保持する。EIP-3009のFacilitator確定条件は変更なし。方式別の送金前所有確認・payloadは [OpenAPI](https://ec.jpyc-service.com/api/v1/openapi.yaml) を参照。
 
@@ -826,7 +838,7 @@ async function purchaseCart(shopId: string, productId: string, quantity = 1) {
   const sigHeader = Buffer.from(JSON.stringify(payload)).toString("base64url")
 
   // Step 3c: settle
-  const settleRes = await fetch(`${BASE}/api/v1/checkout`, {
+  const settle = () => fetch(`${BASE}/api/v1/checkout`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -834,7 +846,19 @@ async function purchaseCart(shopId: string, productId: string, quantity = 1) {
     },
     body: JSON.stringify({ reservation_id }),
   })
+  let settleRes = await settle()
+  // 結果不明 (settlement_state_unknown) のときは、同じ予約・同じ署名のまま再送して
+  // 最終結果を受け取る。再署名や新しい購入はしない (二重支払いになり得る)。
+  const giveUpAt = Date.now() + 6 * 60_000
+  while (settleRes.status !== 200 && Date.now() < giveUpAt) {
+    const pending = await settleRes.clone().json().catch(() => null)
+    if (pending?.error?.code !== "settlement_state_unknown") break
+    await new Promise((resolve) => setTimeout(resolve, 15_000))
+    settleRes = await settle()
+  }
   if (settleRes.status !== 200) {
+    // payment_not_charged: 資金は動いていない → 新しい予約 (Step 2) からやり直せる
+    // settlement_state_unknown のまま: GET /orders を確認し、再購入せず運営に問い合わせる
     const err = await settleRes.json()
     throw new Error(`settle failed: ${err.error.code} ${err.error.message}`)
   }

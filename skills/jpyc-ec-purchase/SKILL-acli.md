@@ -373,17 +373,29 @@ PAYMENT-RESPONSE: eyJzdWNjZXNzIjp0cnVlLC...
 | 400 | `payload_mismatch` | step 2 からやり直し |
 | 400 | `payer_mismatch` | `payer_address` と署名 `from` の不一致。正しいウォレットで再署名して同じ reservation に再送 (2026-07 追加) |
 | 402 | `invalid_exact_evm_payload_signature` | 再署名 |
-| 402 | `invalid_exact_evm_payload_authorization_valid_before` | reservation 期限切れ→step 2 やり直し |
-| 402 | `insufficient_funds` | JPYC 残高不足 |
 | 404 | `reservation_not_found` | 5 分超過→step 2 やり直し (決済済みへの再送では返らない: 冪等リプレイで 200) |
 | 404 | `product_disappeared` | 商品削除 |
 | 409 | `insufficient_stock` / `shop_wallet_changed` | step 2 からやり直し |
+| 409 | `prior_payment_unresolved` | 同じウォレットから同じショップへの直前の支払いが結果不明のまま (2026-12 追加)。今回の署名は送信されておらず資金は動いていない。支払いを重ねず、直前の支払いの確定を待ってから新しい署名で再送 (予約が切れていたら step 2 から) |
+| 409 | `prior_payment_completed` | 直前の結果不明だった支払いが成立しており、その注文が復旧された (2026-12 追加)。今回の署名は送信されていない。`GET /orders?customer_address=...` で確認し、追加購入の場合だけ再送 |
+| 409 | `payment_not_charged` | 結果不明だった支払いの再送で、署名が未使用のまま失効したことを確認 (2026-12 追加)。資金は動いていない。step 2 からやり直し |
 | 429 | `rate_limited` | 決済・確認は900 req/60s/IP、かつ40 req/60s/予約ID (予約作成の30 req/60s/IPとは別枠)。15秒以上待ち、同じ予約・支払い情報で再試行 |
+| 502 | `insufficient_funds` | JPYC 残高不足 (送金は実行されていない)。残高を補充すれば同じ予約 (5 分以内) に新しい署名で再送できる |
 | 502 | `facilitator_insufficient_native_balance` | facilitator の gas 切れ。リトライ (運営に自動通知。復旧まで数分かかることも) |
 | 502 | `settlement_failed` / `unexpected_settle_error` | facilitator が settle 失敗。リトライ。繰り返すなら運営に問い合わせ |
 | 502 | `facilitator_unreachable` / `settle_precondition_failed` | 資金は動いていない。リトライ可 |
 | 502 | `authorization_already_used` | 支払い成立済み。再署名せず `GET /orders` を確認 (注文は自動復旧) |
-| 409 / 502 | `settlement_state_unknown` | **資金が動いた可能性あり。再署名・再送金・再購入しない**。2〜3 分後に `GET /orders?customer_address=...` を確認。注文が無くても未払いとは断定せず、同じ予約の確認または運営確認を続ける |
+| 409 / 502 | `settlement_state_unknown` | **資金が動いた可能性あり。再署名・再送金・再購入しない**。同じ `RESERVATION_ID` と同じ `PAYMENT_SIGNATURE` のまま step 4 の curl を 10〜20 秒間隔で再実行し、200 (注文成立) か 409 `payment_not_charged` (未払い確定) を受け取る。5 分以上 502 が続く場合は `GET /orders?customer_address=...` を確認し、未払いとは断定せず運営確認を続ける |
+
+> **結果不明の支払いの確定 (2026-12 追加)**: `settlement_state_unknown` の最終結果は、署名の
+> `validBefore` の約 2 分後 (通常は最初の応答から 3〜4 分以内) にサーバー側で確定する。
+> **同じ `reservation_id` と同じ `PAYMENT-SIGNATURE` のまま、10〜20 秒間隔で settle を再送する**と
+> 結果を受け取れる (再送で送金は発生しない)。確定前は同じ 502 が返り (応答まで数秒かかる)、
+> 確定後は 200 (注文成立) または 409 `payment_not_charged` (資金は動いていない → step 2 から
+> 新しい予約でやり直す) が返る。確定するまでの間、同じウォレットから同じショップへの新しい支払いは
+> 409 `prior_payment_unresolved` で止まる (その署名は送信されず、資金は動かない)。
+> `validBefore` を過ぎた署名を送った場合も最初は `settlement_state_unknown` になり、同じ要求の再送で
+> `payment_not_charged` が返る。
 
 > **送金確認の間隔 (2026-09)**: `erc20-transfer` の `transfer_not_found` (402) は同じ予約・支払い情報のまま、前の応答を待ち、確認開始を通常2秒以上空けて再試行する。長時間未確定・接続エラーは5秒以上、429は15秒以上待つ。Polygonは`finalized`、Kaia mainnetはBFTの即時確定を使い、どちらも送金ログ・receipt・正規ブロックを照合してから確定する。RPCの不整合は502 `transfer_verification_failed` として再確認する。送金をやり直さず復旧情報を保持する。EIP-3009のFacilitator確定条件は変更なし。方式別の送金前所有確認・payloadは [OpenAPI](https://ec.jpyc-service.com/api/v1/openapi.yaml) を参照。
 
